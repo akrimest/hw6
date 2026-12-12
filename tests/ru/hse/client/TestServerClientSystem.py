@@ -1,9 +1,8 @@
 import os
 import shutil
-import socket
 import time
 from pathlib import Path
-from subprocess import PIPE, Popen, TimeoutExpired
+from subprocess import PIPE, STDOUT, Popen, TimeoutExpired
 from uuid import uuid4
 
 import pytest
@@ -11,17 +10,16 @@ import pytest
 from ru.hse.client.Client import Client
 
 
-def _wait_port(process):
-    deadline = time.monotonic() + 15
+def _wait_ready(process, log):
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError("Java server exited before startup")
-        try:
-            with socket.create_connection(("127.0.0.1", 7000), timeout=0.3):
-                return
-        except OSError:
-            time.sleep(0.1)
-    raise RuntimeError("Server startup timed out")
+            break
+        if b"Server is running on http://localhost:7000" in log.read_bytes():
+            return
+        time.sleep(0.1)
+    details = log.read_text(encoding="utf-8", errors="replace")
+    raise RuntimeError(f"Server did not become ready:\n{details[-3000:]}")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -36,9 +34,16 @@ def server_for_tests(tmp_path_factory):
     java = shutil.which("java")
     if java is None:
         raise RuntimeError("Java 17+ is required")
-    with Popen([java, "-jar", "HomeTask04Java.jar"], cwd=directory, stdin=PIPE) as proc:
+    log = directory / "server.log"
+    with log.open("wb") as stream, Popen(
+        [java, "-jar", "HomeTask04Java.jar"],
+        cwd=directory,
+        stdin=PIPE,
+        stdout=stream,
+        stderr=STDOUT,
+    ) as proc:
         try:
-            _wait_port(proc)
+            _wait_ready(proc, log)
             yield
         finally:
             try:
